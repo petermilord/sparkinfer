@@ -30,6 +30,9 @@ class Scheduler {
 public:
     explicit Scheduler(SchedulePolicy policy = SchedulePolicy::CHUNKED_PREFILL,
                        int max_tokens_per_batch = 8192);
+    ~Scheduler();                                  // out-of-line: Impl is incomplete here (pimpl)
+    Scheduler(Scheduler&&) noexcept;
+    Scheduler& operator=(Scheduler&&) noexcept;
 
     void add_sequence_group(SequenceGroup group);
     void remove_sequence_group(uint64_t group_id);

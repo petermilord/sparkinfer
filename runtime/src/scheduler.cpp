@@ -17,6 +17,11 @@ struct Scheduler::Impl {
 Scheduler::Scheduler(SchedulePolicy policy, int max_tokens_per_batch)
     : impl_(new Impl{policy, max_tokens_per_batch, {}}) {}
 
+// Defined here, where Impl is complete, so the unique_ptr can be destroyed/moved from any TU.
+Scheduler::~Scheduler() = default;
+Scheduler::Scheduler(Scheduler&&) noexcept = default;
+Scheduler& Scheduler::operator=(Scheduler&&) noexcept = default;
+
 void Scheduler::add_sequence_group(SequenceGroup g) { impl_->groups[g.group_id] = g; }
 void Scheduler::remove_sequence_group(uint64_t id)  { impl_->groups.erase(id); }
 
@@ -26,9 +31,18 @@ ScheduleBatch Scheduler::schedule() {
     std::vector<const SequenceGroup*> ordered;
     for (auto& kv : impl_->groups) ordered.push_back(&kv.second);
     std::sort(ordered.begin(), ordered.end(),
-              [](const SequenceGroup* a, const SequenceGroup* b) { return a->priority > b->priority; });
+              [](const SequenceGroup* a, const SequenceGroup* b) {
+                  if (a->priority != b->priority) return a->priority > b->priority;
+                  return a->group_id < b->group_id;   // deterministic tie-break (map order is unspecified)
+              });
     for (auto* g : ordered) {
-        if (batch.total_tokens + g->num_seqs > impl_->max_tokens_per_batch) break;
+        // max_tokens_per_batch is a soft packing target, not a hard cap. Admit the
+        // highest-priority runnable group unconditionally: breaking while the batch is
+        // still empty would starve any group whose num_seqs alone exceeds the budget
+        // (it could never make forward progress). Once something is admitted, honor the
+        // budget for the remaining groups.
+        if (!batch.decode_seq_ids.empty() &&
+            batch.total_tokens + g->num_seqs > impl_->max_tokens_per_batch) break;
         for (int i = 0; i < g->num_seqs; i++) batch.decode_seq_ids.push_back(g->group_id);
         batch.total_tokens += g->num_seqs;
     }
